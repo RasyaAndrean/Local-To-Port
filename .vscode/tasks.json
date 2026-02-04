@@ -1,0 +1,14 @@
+{
+	"version": "2.0.0",
+	"tasks": [
+		{
+			"type": "npm",
+			"script": "compile",
+			"path": "ltp-bridge",
+			"group": "build",
+			"problemMatcher": [],
+			"label": "npm: compile - ltp-bridge",
+			"detail": "tsc -p ./"
+		}
+	]
+}

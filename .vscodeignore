@@ -1,0 +1,13 @@
+node_modules
+*.test.ts
+*.spec.ts
+coverage
+dist
+out/test/
+src/test/
+.git
+.gitignore
+README.md
+CHANGELOG.md
+LICENSE
+.eslintrc.json

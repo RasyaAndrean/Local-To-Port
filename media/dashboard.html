@@ -1,0 +1,177 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>LTP Bridge Dashboard</title>
+  <style>
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Oxygen, Ubuntu, Cantarell, 'Open Sans', 'Helvetica Neue', sans-serif;
+      padding: 20px;
+      margin: 0;
+      background-color: var(--vscode-editor-background);
+      color: var(--vscode-foreground);
+    }
+    
+    .container {
+      max-width: 800px;
+      margin: 0 auto;
+    }
+    
+    .status-card {
+      border: 1px solid var(--vscode-panel-border);
+      border-radius: 8px;
+      padding: 20px;
+      margin-bottom: 20px;
+      background-color: var(--vscode-sideBar-background);
+    }
+    
+    .tunnel-url {
+      font-family: monospace;
+      background-color: var(--vscode-editor-background);
+      padding: 10px;
+      border-radius: 4px;
+      border: 1px solid var(--vscode-panel-border);
+      word-break: break-all;
+      font-size: 14px;
+    }
+    
+    button {
+      background-color: var(--vscode-button-background);
+      color: var(--vscode-button-foreground);
+      border: none;
+      padding: 8px 16px;
+      border-radius: 4px;
+      cursor: pointer;
+      margin-right: 10px;
+      margin-bottom: 10px;
+      font-size: 13px;
+    }
+    
+    button:hover {
+      background-color: var(--vscode-button-hoverBackground);
+    }
+    
+    button:disabled {
+      background-color: var(--vscode-textSeparator-foreground);
+      cursor: not-allowed;
+    }
+    
+    h1 {
+      color: var(--vscode-activityBar-foreground);
+      border-bottom: 1px solid var(--vscode-panel-border);
+      padding-bottom: 10px;
+    }
+    
+    h2 {
+      color: var(--vscode-foreground);
+      margin-top: 0;
+    }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <h1>LTP Bridge Dashboard</h1>
+    
+    <div class="status-card">
+      <h2>Tunnel Status</h2>
+      <p>Status: <span id="status">Stopped</span></p>
+      <p>Public URL: <span id="tunnel-url" class="tunnel-url">Not Active</span></p>
+      <p>Local Port: <span id="local-port">3000</span></p>
+      
+      <button id="start-btn">Start Tunnel</button>
+      <button id="stop-btn" disabled>Stop Tunnel</button>
+      <button id="copy-btn" disabled>Copy URL</button>
+    </div>
+    
+    <div class="status-card">
+      <h2>Recent Requests</h2>
+      <div id="requests-container">
+        <p>No requests received yet.</p>
+      </div>
+    </div>
+    
+    <div class="status-card">
+      <h2>Statistics</h2>
+      <p>Active Connections: <span id="connections">0</span></p>
+      <p>Total Requests: <span id="total-requests">0</span></p>
+      <p>Data Transferred: <span id="data-transferred">0 KB</span></p>
+    </div>
+  </div>
+  
+  <script>
+    (function() {
+      const vscode = acquireVsCodeApi();
+      
+      // Elements
+      const statusElement = document.getElementById('status');
+      const tunnelUrlElement = document.getElementById('tunnel-url');
+      const localPortElement = document.getElementById('local-port');
+      const startBtn = document.getElementById('start-btn');
+      const stopBtn = document.getElementById('stop-btn');
+      const copyBtn = document.getElementById('copy-btn');
+      const connectionsElement = document.getElementById('connections');
+      const totalRequestsElement = document.getElementById('total-requests');
+      const dataTransferredElement = document.getElementById('data-transferred');
+      const requestsContainer = document.getElementById('requests-container');
+      
+      // Event listeners
+      startBtn.addEventListener('click', () => {
+        vscode.postMessage({ command: 'startTunnel' });
+      });
+      
+      stopBtn.addEventListener('click', () => {
+        vscode.postMessage({ command: 'stopTunnel' });
+      });
+      
+      copyBtn.addEventListener('click', () => {
+        vscode.postMessage({ command: 'copyUrl' });
+      });
+      
+      // Handle messages from extension
+      window.addEventListener('message', event => {
+        const message = event.data;
+        
+        switch(message.command) {
+          case 'updateStatus':
+            statusElement.textContent = message.status;
+            
+            if (message.status === 'active' && message.url) {
+              startBtn.disabled = true;
+              stopBtn.disabled = false;
+              copyBtn.disabled = false;
+              
+              tunnelUrlElement.textContent = message.url;
+              localPortElement.textContent = message.port || '3000';
+            } else {
+              startBtn.disabled = false;
+              stopBtn.disabled = true;
+              copyBtn.disabled = true;
+              
+              tunnelUrlElement.textContent = 'Not Active';
+              localPortElement.textContent = message.port || '3000';
+            }
+            break;
+            
+          case 'updateStats':
+            connectionsElement.textContent = message.connections || '0';
+            totalRequestsElement.textContent = message.requests || '0';
+            dataTransferredElement.textContent = message.dataTransferred || '0 KB';
+            break;
+            
+          case 'addRequest':
+            const requestDiv = document.createElement('div');
+            requestDiv.innerHTML = `
+              <p><strong>${message.method}</strong> ${message.path} - ${message.timestamp}</p>
+              <p>From: ${message.remoteAddr}</p>
+              <hr>
+            `;
+            requestsContainer.innerHTML = '';
+            requestsContainer.appendChild(requestDiv);
+            break;
+        }
+      });
+    })();
+  </script>
+</body>
+</html>

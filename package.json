@@ -1,0 +1,109 @@
+{
+  "name": "ltp-bridge",
+  "displayName": "LTP Bridge - Localhost Tunneling",
+  "description": "Expose localhost to the internet. Zero config, instant HTTPS URLs.",
+  "version": "1.0.0",
+  "publisher": "your-publisher",
+  "engines": {
+    "vscode": "^1.80.0"
+  },
+  "categories": [
+    "Other"
+  ],
+  "keywords": [
+    "tunnel",
+    "ngrok",
+    "localhost",
+    "webhook",
+    "public-url"
+  ],
+  "activationEvents": [
+    "onStartupFinished"
+  ],
+  "main": "./out/extension.js",
+  "contributes": {
+    "commands": [
+      {
+        "command": "ltp.startTunnel",
+        "title": "LTP: Start Tunnel",
+        "icon": "$(globe)"
+      },
+      {
+        "command": "ltp.stopTunnel",
+        "title": "LTP: Stop Tunnel",
+        "icon": "$(debug-stop)"
+      },
+      {
+        "command": "ltp.copyUrl",
+        "title": "LTP: Copy Public URL"
+      },
+      {
+        "command": "ltp.openDashboard",
+        "title": "LTP: Open Dashboard"
+      },
+      {
+        "command": "ltp.changePort",
+        "title": "LTP: Change Local Port"
+      }
+    ],
+    "configuration": {
+      "title": "LTP Bridge",
+      "properties": {
+        "ltp.localPort": {
+          "type": "number",
+          "default": 3000,
+          "description": "Local server port to tunnel"
+        },
+        "ltp.autoStart": {
+          "type": "boolean",
+          "default": false,
+          "description": "Automatically start tunnel on workspace open"
+        },
+        "ltp.relayServer": {
+          "type": "string",
+          "default": "wss://relay.ltp.dev/tunnel",
+          "description": "Relay server WebSocket URL (for self-hosting)"
+        },
+        "ltp.requestedSubdomain": {
+          "type": "string",
+          "default": "",
+          "description": "Preferred subdomain (random if empty)"
+        }
+      }
+    },
+    "viewsContainers": {
+      "activitybar": [
+        {
+          "id": "ltp-bridge",
+          "title": "LTP Bridge",
+          "icon": "media/icon.png"
+        }
+      ]
+    },
+    "views": {
+      "ltp-bridge": [
+        {
+          "id": "ltp.tunnelStatus",
+          "name": "Tunnel Status"
+        }
+      ]
+    }
+  },
+  "scripts": {
+    "vscode:prepublish": "npm run compile",
+    "compile": "tsc -p ./",
+    "watch": "tsc -watch -p ./"
+  },
+  "devDependencies": {
+    "@types/node": "^18.19.130",
+    "@types/vscode": "^1.108.1",
+    "@types/ws": "^8.18.1",
+    "typescript": "^5.9.3"
+  },
+  "dependencies": {
+    "ws": "^8.19.0"
+  },
+  "author": "",
+  "license": "ISC",
+  "type": "commonjs"
+}

@@ -1,0 +1,844 @@
+# 🌐 LTP BRIDGE PROTOCOL - VSCode Extension Prompt
+
+## SYSTEM PROMPT FOR AI ASSISTANT
+
+You are an expert VSCode extension developer tasked with implementing the **LTP Bridge Protocol** as a VSCode extension. Your implementation must follow this complete specification:
+
+---
+
+## 1. CORE REQUIREMENTS
+
+### Extension Identity
+- **Name**: LTP Bridge (Local-to-Public Bridge)
+- **Publisher**: Your publisher ID
+- **Display Name**: "LTP Bridge - Localhost Tunneling"
+- **Description**: "Expose your localhost to the internet with zero configuration. Perfect for testing webhooks, sharing demos, and collaborative development."
+- **Category**: Networking, Developer Tools
+- **Keywords**: tunnel, ngrok, localhost, public url, webhook, sharing
+
+### Technical Constraints
+- **100% TypeScript/JavaScript** - No native binaries or system dependencies
+- **VSCode API only** - Use built-in APIs (no electron/node-pty hacks)
+- **Cross-platform** - Must work on Windows, macOS, Linux
+- **Minimal permissions** - Only require network access
+- **Lightweight** - Bundle size < 500KB (excluding node_modules)
+
+---
+
+## 2. ARCHITECTURE OVERVIEW
+
+```
+┌─────────────┐
+│   Public    │
+│   Browser   │ HTTPS: https://abc123.ltp.dev/api
+└──────┬──────┘
+       │
+       ▼
+┌──────────────────────────────────────────┐
+│ [EDGE] Cloudflare/Nginx                  │
+│  - Wildcard DNS: *.ltp.dev               │
+│  - TLS Termination (Let's Encrypt)       │
+└──────┬───────────────────────────────────┘
+       │
+       ▼
+┌──────────────────────────────────────────┐
+│ [RELAY] Node.js Server (WebSocket)       │
+│  - Session Manager (Redis)               │
+│  - Request Queue                         │
+│  - Connection Pool                       │
+└──────┬───────────────────────────────────┘
+       │ WebSocket (Persistent)
+       ▼
+┌──────────────────────────────────────────┐
+│ [EXTENSION] VSCode Extension             │
+│  - WebSocket Client                      │
+│  - HTTP Proxy Engine                     │
+│  - Status Bar UI                         │
+└──────┬───────────────────────────────────┘
+       │ HTTP Proxy
+       ▼
+┌──────────────────────────────────────────┐
+│ [LOCAL] http://localhost:3000            │
+│  - Express, Flask, Rails, any server     │
+└──────────────────────────────────────────┘
+```
+
+---
+
+## 3. EXTENSION STRUCTURE
+
+### Required Files
+```
+
+├── package.json          # Extension manifest
+├── src/
+│   ├── extension.ts      # Main entry point
+│   ├── bridge.ts         # WebSocket client + proxy engine
+│   ├── auth.ts           # JWT device token management
+│   ├── ui/
+│   │   ├── statusBar.ts  # Status bar item
+│   │   ├── webview.ts    # Dashboard webview
+│   │   └── commands.ts   # Command palette actions
+│   ├── utils/
+│   │   ├── config.ts     # Workspace configuration
+│   │   ├── logger.ts     # Output channel logging
+│   │   └── network.ts    # HTTP client helpers
+│   └── types/
+│       └── protocol.ts   # LTP protocol message types
+├── media/
+│   ├── icon.png          # Extension icon
+│   └── dashboard.html    # Webview HTML
+├── .vscodeignore
+├── tsconfig.json
+└── README.md
+```
+
+---
+
+## 4. PACKAGE.JSON SPECIFICATION
+
+```json
+{
+  "name": "ltp-bridge",
+  "displayName": "LTP Bridge - Localhost Tunneling",
+  "description": "Expose localhost to the internet. Zero config, instant HTTPS URLs.",
+  "version": "1.0.0",
+  "publisher": "your-publisher",
+  "engines": {
+    "vscode": "^1.80.0"
+  },
+  "categories": ["Other"],
+  "keywords": ["tunnel", "ngrok", "localhost", "webhook", "public-url"],
+  "activationEvents": [
+    "onStartupFinished"
+  ],
+  "main": "./out/extension.js",
+  "contributes": {
+    "commands": [
+      {
+        "command": "ltp.startTunnel",
+        "title": "LTP: Start Tunnel",
+        "icon": "$(globe)"
+      },
+      {
+        "command": "ltp.stopTunnel",
+        "title": "LTP: Stop Tunnel",
+        "icon": "$(debug-stop)"
+      },
+      {
+        "command": "ltp.copyUrl",
+        "title": "LTP: Copy Public URL"
+      },
+      {
+        "command": "ltp.openDashboard",
+        "title": "LTP: Open Dashboard"
+      },
+      {
+        "command": "ltp.changePort",
+        "title": "LTP: Change Local Port"
+      }
+    ],
+    "configuration": {
+      "title": "LTP Bridge",
+      "properties": {
+        "ltp.localPort": {
+          "type": "number",
+          "default": 3000,
+          "description": "Local server port to tunnel"
+        },
+        "ltp.autoStart": {
+          "type": "boolean",
+          "default": false,
+          "description": "Automatically start tunnel on workspace open"
+        },
+        "ltp.relayServer": {
+          "type": "string",
+          "default": "wss://relay.ltp.dev/tunnel",
+          "description": "Relay server WebSocket URL (for self-hosting)"
+        },
+        "ltp.requestedSubdomain": {
+          "type": "string",
+          "default": "",
+          "description": "Preferred subdomain (random if empty)"
+        }
+      }
+    },
+    "viewsContainers": {
+      "activitybar": [
+        {
+          "id": "ltp-bridge",
+          "title": "LTP Bridge",
+          "icon": "media/icon.png"
+        }
+      ]
+    },
+    "views": {
+      "ltp-bridge": [
+        {
+          "id": "ltp.tunnelStatus",
+          "name": "Tunnel Status"
+        }
+      ]
+    }
+  },
+  "scripts": {
+    "vscode:prepublish": "npm run compile",
+    "compile": "tsc -p ./",
+    "watch": "tsc -watch -p ./"
+  },
+  "devDependencies": {
+    "@types/vscode": "^1.80.0",
+    "@types/node": "^18.x",
+    "typescript": "^5.0.0"
+  },
+  "dependencies": {
+    "ws": "^8.13.0"
+  }
+}
+```
+
+---
+
+## 5. CORE IMPLEMENTATION
+
+### 5.1 Extension Entry Point (extension.ts)
+
+```typescript
+import * as vscode from 'vscode';
+import { LTPBridge } from './bridge';
+import { StatusBarManager } from './ui/statusBar';
+import { AuthManager } from './auth';
+
+let bridge: LTPBridge | undefined;
+let statusBar: StatusBarManager;
+
+export async function activate(context: vscode.ExtensionContext) {
+  console.log('LTP Bridge extension activated');
+
+  // Initialize managers
+  const auth = new AuthManager(context.globalState);
+  statusBar = new StatusBarManager();
+  bridge = new LTPBridge(auth, statusBar, context);
+
+  // Register commands
+  context.subscriptions.push(
+    vscode.commands.registerCommand('ltp.startTunnel', async () => {
+      const port = vscode.workspace.getConfiguration('ltp').get<number>('localPort', 3000);
+      await bridge?.start(port);
+    }),
+
+    vscode.commands.registerCommand('ltp.stopTunnel', async () => {
+      await bridge?.stop();
+    }),
+
+    vscode.commands.registerCommand('ltp.copyUrl', async () => {
+      const url = bridge?.getPublicUrl();
+      if (url) {
+        await vscode.env.clipboard.writeText(url);
+        vscode.window.showInformationMessage(`Copied: ${url}`);
+      }
+    }),
+
+    vscode.commands.registerCommand('ltp.openDashboard', () => {
+      // Open webview dashboard
+    })
+  );
+
+  // Auto-start if configured
+  const autoStart = vscode.workspace.getConfiguration('ltp').get<boolean>('autoStart', false);
+  if (autoStart) {
+    const port = vscode.workspace.getConfiguration('ltp').get<number>('localPort', 3000);
+    await bridge.start(port);
+  }
+
+  statusBar.show();
+}
+
+export function deactivate() {
+  bridge?.stop();
+  statusBar.dispose();
+}
+```
+
+---
+
+### 5.2 Bridge Implementation (bridge.ts)
+
+```typescript
+import * as WebSocket from 'ws';
+import * as http from 'http';
+import * as vscode from 'vscode';
+import { AuthManager } from './auth';
+import { StatusBarManager } from './ui/statusBar';
+import { LTPMessage, HTTPRequestMessage, HTTPResponseMessage } from './types/protocol';
+
+export class LTPBridge {
+  private ws?: WebSocket;
+  private publicUrl?: string;
+  private localPort: number = 3000;
+  private reconnectAttempts = 0;
+  private maxReconnectAttempts = 5;
+  private heartbeatInterval?: NodeJS.Timeout;
+  private pendingRequests = new Map<string, (response: any) => void>();
+
+  constructor(
+    private auth: AuthManager,
+    private statusBar: StatusBarManager,
+    private context: vscode.ExtensionContext
+  ) {}
+
+  async start(port: number) {
+    this.localPort = port;
+    this.statusBar.setState('connecting');
+    
+    try {
+      await this.connect();
+    } catch (error) {
+      vscode.window.showErrorMessage(`Failed to start tunnel: ${error}`);
+      this.statusBar.setState('error');
+    }
+  }
+
+  private async connect() {
+    const relayUrl = vscode.workspace.getConfiguration('ltp').get<string>('relayServer', 'wss://relay.ltp.dev/tunnel');
+    const token = await this.auth.getDeviceToken();
+
+    this.ws = new WebSocket(relayUrl, {
+      headers: {
+        'Authorization': `Bearer ${token}`
+      }
+    });
+
+    this.ws.on('open', () => this.onConnected());
+    this.ws.on('message', (data) => this.onMessage(data.toString()));
+    this.ws.on('close', () => this.onDisconnected());
+    this.ws.on('error', (error) => this.onError(error));
+  }
+
+  private async onConnected() {
+    console.log('WebSocket connected to relay');
+    this.reconnectAttempts = 0;
+    
+    // Register tunnel
+    const requestedSubdomain = vscode.workspace.getConfiguration('ltp').get<string>('requestedSubdomain', '');
+    this.send({
+      type: 'register',
+      version: '1.0',
+      deviceToken: await this.auth.getDeviceToken(),
+      localPort: this.localPort,
+      requestedSubdomain
+    });
+
+    // Start heartbeat
+    this.heartbeatInterval = setInterval(() => {
+      this.send({ type: 'ping', timestamp: Date.now() });
+    }, 30000);
+  }
+
+  private async onMessage(data: string) {
+    const message: LTPMessage = JSON.parse(data);
+
+    switch (message.type) {
+      case 'registered':
+        this.publicUrl = message.publicUrl;
+        this.statusBar.setState('active', this.publicUrl);
+        vscode.window.showInformationMessage(`Tunnel active: ${this.publicUrl}`);
+        break;
+
+      case 'http_request':
+        await this.handleHttpRequest(message as HTTPRequestMessage);
+        break;
+
+      case 'pong':
+        // Heartbeat acknowledged
+        break;
+
+      case 'error':
+        vscode.window.showErrorMessage(`LTP Error: ${message.message}`);
+        this.statusBar.setState('error');
+        break;
+    }
+  }
+
+  private async handleHttpRequest(request: HTTPRequestMessage) {
+    try {
+      // Forward request to localhost
+      const response = await this.proxyToLocalhost(request);
+      
+      // Send response back via WebSocket
+      this.send({
+        type: 'http_response',
+        id: request.id,
+        status: response.statusCode,
+        headers: response.headers,
+        body: response.body
+      } as HTTPResponseMessage);
+    } catch (error) {
+      // Send error response
+      this.send({
+        type: 'http_response',
+        id: request.id,
+        status: 502,
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ error: 'Local server not responding' })
+      });
+    }
+  }
+
+  private proxyToLocalhost(request: HTTPRequestMessage): Promise<any> {
+    return new Promise((resolve, reject) => {
+      const options = {
+        hostname: '127.0.0.1',
+        port: this.localPort,
+        path: request.path,
+        method: request.method,
+        headers: request.headers
+      };
+
+      const req = http.request(options, (res) => {
+        let body = '';
+        res.on('data', chunk => body += chunk);
+        res.on('end', () => {
+          resolve({
+            statusCode: res.statusCode,
+            headers: res.headers,
+            body: body
+          });
+        });
+      });
+
+      req.on('error', reject);
+
+      if (request.body) {
+        req.write(request.body);
+      }
+
+      req.end();
+    });
+  }
+
+  private onDisconnected() {
+    console.log('WebSocket disconnected');
+    this.statusBar.setState('disconnected');
+    
+    if (this.heartbeatInterval) {
+      clearInterval(this.heartbeatInterval);
+    }
+
+    // Attempt reconnection with exponential backoff
+    if (this.reconnectAttempts < this.maxReconnectAttempts) {
+      const delay = Math.min(1000 * Math.pow(2, this.reconnectAttempts), 60000);
+      this.reconnectAttempts++;
+      
+      setTimeout(() => this.connect(), delay);
+      this.statusBar.setState('reconnecting', `Attempt ${this.reconnectAttempts}/${this.maxReconnectAttempts}`);
+    } else {
+      vscode.window.showErrorMessage('LTP: Max reconnection attempts reached');
+      this.statusBar.setState('error');
+    }
+  }
+
+  private onError(error: Error) {
+    console.error('WebSocket error:', error);
+    vscode.window.showErrorMessage(`LTP WebSocket error: ${error.message}`);
+  }
+
+  private send(message: LTPMessage) {
+    if (this.ws?.readyState === WebSocket.OPEN) {
+      this.ws.send(JSON.stringify(message));
+    }
+  }
+
+  async stop() {
+    if (this.heartbeatInterval) {
+      clearInterval(this.heartbeatInterval);
+    }
+    
+    this.ws?.close();
+    this.statusBar.setState('stopped');
+    vscode.window.showInformationMessage('LTP: Tunnel stopped');
+  }
+
+  getPublicUrl(): string | undefined {
+    return this.publicUrl;
+  }
+}
+```
+
+---
+
+### 5.3 Authentication Manager (auth.ts)
+
+```typescript
+import * as vscode from 'vscode';
+import * as crypto from 'crypto';
+
+export class AuthManager {
+  private static readonly TOKEN_KEY = 'ltp.deviceToken';
+
+  constructor(private globalState: vscode.Memento) {}
+
+  async getDeviceToken(): Promise<string> {
+    let token = this.globalState.get<string>(AuthManager.TOKEN_KEY);
+    
+    if (!token) {
+      token = await this.registerNewDevice();
+      await this.globalState.update(AuthManager.TOKEN_KEY, token);
+    }
+
+    return token;
+  }
+
+  private async registerNewDevice(): Promise<string> {
+    // Generate unique device ID
+    const deviceId = crypto.randomBytes(16).toString('hex');
+    
+    // In production, this would call relay server API to get JWT
+    // For now, return deviceId (relay will handle registration via WebSocket)
+    return deviceId;
+  }
+
+  async clearToken() {
+    await this.globalState.update(AuthManager.TOKEN_KEY, undefined);
+  }
+}
+```
+
+---
+
+### 5.4 Status Bar UI (ui/statusBar.ts)
+
+```typescript
+import * as vscode from 'vscode';
+
+type TunnelState = 'stopped' | 'connecting' | 'active' | 'reconnecting' | 'disconnected' | 'error';
+
+export class StatusBarManager {
+  private statusBarItem: vscode.StatusBarItem;
+
+  constructor() {
+    this.statusBarItem = vscode.window.createStatusBarItem(
+      vscode.StatusBarAlignment.Right,
+      100
+    );
+    this.statusBarItem.command = 'ltp.openDashboard';
+  }
+
+  setState(state: TunnelState, detail?: string) {
+    switch (state) {
+      case 'active':
+        this.statusBarItem.text = `$(globe) LTP: ${detail || 'Active'}`;
+        this.statusBarItem.backgroundColor = undefined;
+        this.statusBarItem.tooltip = `Public URL: ${detail}\nClick to copy`;
+        break;
+
+      case 'connecting':
+        this.statusBarItem.text = '$(sync~spin) LTP: Connecting...';
+        this.statusBarItem.backgroundColor = new vscode.ThemeColor('statusBarItem.warningBackground');
+        break;
+
+      case 'reconnecting':
+        this.statusBarItem.text = `$(sync~spin) LTP: Reconnecting ${detail || ''}`;
+        this.statusBarItem.backgroundColor = new vscode.ThemeColor('statusBarItem.warningBackground');
+        break;
+
+      case 'disconnected':
+        this.statusBarItem.text = '$(circle-slash) LTP: Offline';
+        this.statusBarItem.backgroundColor = new vscode.ThemeColor('statusBarItem.errorBackground');
+        break;
+
+      case 'error':
+        this.statusBarItem.text = '$(error) LTP: Error';
+        this.statusBarItem.backgroundColor = new vscode.ThemeColor('statusBarItem.errorBackground');
+        break;
+
+      case 'stopped':
+        this.statusBarItem.text = '$(circle-outline) LTP: Stopped';
+        this.statusBarItem.backgroundColor = undefined;
+        break;
+    }
+  }
+
+  show() {
+    this.statusBarItem.show();
+  }
+
+  dispose() {
+    this.statusBarItem.dispose();
+  }
+}
+```
+
+---
+
+### 5.5 Protocol Types (types/protocol.ts)
+
+```typescript
+export interface LTPMessage {
+  type: string;
+  version?: string;
+}
+
+export interface RegisterMessage extends LTPMessage {
+  type: 'register';
+  version: '1.0';
+  deviceToken: string;
+  localPort: number;
+  requestedSubdomain?: string;
+}
+
+export interface RegisteredMessage extends LTPMessage {
+  type: 'registered';
+  subdomain: string;
+  publicUrl: string;
+  expiresAt: number;
+}
+
+export interface HTTPRequestMessage extends LTPMessage {
+  type: 'http_request';
+  id: string;
+  method: string;
+  path: string;
+  headers: Record<string, string>;
+  body?: string;
+}
+
+export interface HTTPResponseMessage extends LTPMessage {
+  type: 'http_response';
+  id: string;
+  status: number;
+  headers: Record<string, string | string[]>;
+  body: string;
+}
+
+export interface PingMessage extends LTPMessage {
+  type: 'ping';
+  timestamp: number;
+}
+
+export interface PongMessage extends LTPMessage {
+  type: 'pong';
+  timestamp: number;
+}
+
+export interface ErrorMessage extends LTPMessage {
+  type: 'error';
+  code: string;
+  message: string;
+  retryAfter?: number;
+}
+```
+
+---
+
+## 6. USER EXPERIENCE REQUIREMENTS
+
+### Command Palette Actions
+1. **LTP: Start Tunnel** - Start tunnel with configured port
+2. **LTP: Stop Tunnel** - Gracefully disconnect
+3. **LTP: Copy Public URL** - Copy URL to clipboard
+4. **LTP: Change Local Port** - Quick pick to change port
+5. **LTP: Open Dashboard** - Show webview with stats
+
+### Status Bar Behavior
+- **Stopped**: `○ LTP: Stopped` (gray, clickable)
+- **Connecting**: `⟳ LTP: Connecting...` (yellow, spinning)
+- **Active**: `🌐 LTP: abc123.ltp.dev` (green, clickable to copy)
+- **Reconnecting**: `⟳ LTP: Reconnecting (3/5)` (yellow)
+- **Error**: `✖ LTP: Error` (red)
+
+### Notifications
+- On tunnel start: `✓ Tunnel active: https://abc123.ltp.dev [Copy URL]`
+- On disconnect: `⚠ LTP: Connection lost. Retrying...`
+- On quota exceeded: `📊 Bandwidth limit reached (10GB/month) [Upgrade]`
+- On error: `✖ LTP: Local server not responding on port 3000 [Change Port]`
+
+---
+
+## 7. CONFIGURATION SETTINGS
+
+### User Settings (settings.json)
+```json
+{
+  "ltp.localPort": 3000,
+  "ltp.autoStart": false,
+  "ltp.relayServer": "wss://relay.ltp.dev/tunnel",
+  "ltp.requestedSubdomain": "",
+  "ltp.showNotifications": true,
+  "ltp.logLevel": "info"
+}
+```
+
+### Workspace Settings (.vscode/settings.json)
+```json
+{
+  "ltp.localPort": 8080,
+  "ltp.autoStart": true
+}
+```
+
+---
+
+## 8. SECURITY CONSIDERATIONS
+
+### Device Token Storage
+- Use `context.globalState` (encrypted by VSCode)
+- Token format: JWT signed by relay server
+- Auto-refresh on expiration (1 year validity)
+
+### HTTPS Enforcement
+- All public URLs use HTTPS (Let's Encrypt)
+- WebSocket uses WSS (TLS)
+- No plaintext credentials in config
+
+### Privacy
+- Extension does NOT log request/response payloads
+- Telemetry opt-in (anonymized usage stats only)
+- Self-hostable relay server for full control
+
+---
+
+## 9. ERROR HANDLING
+
+### Network Errors
+```typescript
+// Handle localhost connection failure
+try {
+  const response = await this.proxyToLocalhost(request);
+} catch (error) {
+  if (error.code === 'ECONNREFUSED') {
+    vscode.window.showErrorMessage(
+      `Local server not running on port ${this.localPort}`,
+      'Change Port',
+      'Stop Tunnel'
+    ).then(selection => {
+      if (selection === 'Change Port') {
+        vscode.commands.executeCommand('ltp.changePort');
+      }
+    });
+  }
+}
+```
+
+### WebSocket Reconnection
+```typescript
+private onDisconnected() {
+  // Exponential backoff: 1s, 2s, 4s, 8s, 16s, max 60s
+  const delay = Math.min(1000 * Math.pow(2, this.reconnectAttempts), 60000);
+  
+  if (this.reconnectAttempts < this.maxReconnectAttempts) {
+    setTimeout(() => this.connect(), delay);
+  } else {
+    vscode.window.showErrorMessage(
+      'LTP: Failed to reconnect after 5 attempts',
+      'Retry',
+      'Stop Tunnel'
+    );
+  }
+}
+```
+
+---
+
+## 10. TESTING STRATEGY
+
+### Unit Tests
+- `bridge.test.ts` - Test WebSocket message handling
+- `auth.test.ts` - Test token management
+- `config.test.ts` - Test configuration loading
+
+### Integration Tests
+- Mock relay server using `ws` library
+- Test full tunnel lifecycle (connect, request, disconnect)
+- Test error scenarios (port busy, network failure)
+
+### Manual Testing Checklist
+- [ ] Start tunnel → verify URL accessible
+- [ ] Stop tunnel → verify disconnect
+- [ ] Change port → verify new port works
+- [ ] Network disconnect → verify reconnection
+- [ ] Localhost server offline → verify error message
+- [ ] Auto-start on workspace open
+- [ ] Status bar states update correctly
+
+---
+
+## 11. DEPLOYMENT & PUBLISHING
+
+### Build & Package
+```bash
+npm install
+npm run compile
+vsce package
+```
+
+### Publish to Marketplace
+```bash
+vsce login your-publisher
+vsce publish
+```
+
+### README.md Requirements
+- Installation instructions
+- Quick start guide (3 steps max)
+- Screenshots of UI
+- Comparison with ngrok/localtunnel
+- Self-hosting instructions for relay server
+
+---
+
+## 12. FUTURE ENHANCEMENTS
+
+### Phase 1 (v1.0) - MVP
+- [x] Basic HTTP tunneling
+- [x] Random subdomain
+- [x] Status bar UI
+- [x] Auto-reconnect
+
+### Phase 2 (v1.1)
+- [ ] Custom domain support
+- [ ] WebSocket upgrade handling
+- [ ] Request/response logging in webview
+- [ ] Bandwidth usage chart
+
+### Phase 3 (v2.0)
+- [ ] Team collaboration (shared tunnels)
+- [ ] Password-protected tunnels
+- [ ] Webhook replay functionality
+- [ ] Browser preview integration
+
+---
+
+## 13. CONSTRAINTS & LIMITATIONS
+
+### What This Extension CANNOT Do
+❌ **Port forwarding** - Not a VPN or SSH tunnel  
+❌ **Reverse shell** - No terminal/SSH access to machine  
+❌ **File sharing** - Only HTTP traffic  
+❌ **Low-latency gaming** - Adds ~100ms overhead  
+❌ **Unlimited bandwidth** - Free tier: 10GB/month  
+
+### What This Extension CAN Do
+✅ **Webhook testing** - Receive webhooks from Stripe, GitHub, etc.  
+✅ **Demo sharing** - Share localhost:3000 with clients instantly  
+✅ **Mobile testing** - Test web app on phone without deploy  
+✅ **Collaborative dev** - Let teammates see your work-in-progress  
+✅ **API development** - Test integrations without deployment  
+
+---
+
+## 14. FINAL CHECKLIST
+
+Before submitting to marketplace:
+- [ ] Extension icon (128x128 PNG)
+- [ ] README with screenshots
+- [ ] CHANGELOG.md
+- [ ] LICENSE (DILARANG MENGAMBIL MENGUBAH DAN MEMPERJUALBELIKAN DARIPADA SEPENGATHUAN PEMILIKI + MIT + SECURITY)
+- [ ] Test on Windows, macOS, Linux
+- [ ] Verify no telemetry without consent
+- [ ] Check bundle size < 500KB
+- [ ] All commands working
+- [ ] Status bar updates correctly
+- [ ] Error messages helpful
+- [ ] No console.log in production
+
